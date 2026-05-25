@@ -1,8 +1,8 @@
 import React from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
-import { Droplet, XCircle, CheckCircle, AlertTriangle } from 'lucide-react';
+import { FileText, AlertTriangle, Truck, CheckCircle } from 'lucide-react';
 
-const COLORS = ['#10b981', '#ef4444', '#f59e0b', '#3b82f6', '#8b5cf6', '#6b7280'];
+const COLORS = ['#10b981', '#f59e0b', '#3b82f6', '#ef4444', '#8b5cf6', '#6b7280'];
 
 export default function DashboardCharts({ data }) {
   if (!data || data.length === 0) {
@@ -14,221 +14,194 @@ export default function DashboardCharts({ data }) {
   }
 
   // --- PROCESAMIENTO DE DATOS ---
+  // Basado en la estructura real del Excel (Hojas: PdE y Litros devueltos)
 
-  // 1. KPIs Generales
-  let totalProgramados = 0;
-  let totalAbastecidos = 0;
-  let totalDevueltos = 0;
-  let totalAprobadas = 0;
-  let totalRechazadas = 0;
+  const estadoMap = {};
+  const motivoMap = {};
+  const camionMap = {};
 
-  // 2. Agrupaciones para gráficos
-  const motivosRechazoMap = {};
-  const dataPorFechaMap = {};
+  let totalLitrosProg = 0;
+  let totalLitrosAbas = 0;
+  let totalLitrosDev = 0;
 
   data.forEach(row => {
-    // Buscar columnas clave (pueden variar un poco según el excel, intentamos ser flexibles)
-    const litrosProg = Number(row.litros_programados) || Number(row.programados) || 0;
-    const litrosAbas = Number(row.litros_abastecidos) || Number(row.abastecidos) || 0;
-    const litrosDev = Number(row.litros_devueltos) || Number(row.devueltos) || 0;
-    
-    totalProgramados += litrosProg;
-    totalAbastecidos += litrosAbas;
-    totalDevueltos += litrosDev;
-
-    const estado = (row.estado_de_orden || row.estado || '').toString().toLowerCase();
-    const esAprobado = estado.includes('aprob') || estado.includes('abasteci') || estado.includes('si');
-    const esRechazado = estado.includes('rechaz') || estado.includes('no');
-
-    if (esAprobado) totalAprobadas++;
-    if (esRechazado) {
-      totalRechazadas++;
-      const motivo = row.motivo || row.motivo_rechazo || 'Sin especificar';
-      if (!motivosRechazoMap[motivo]) motivosRechazoMap[motivo] = 0;
-      motivosRechazoMap[motivo]++;
+    // 1. ESTADO DE LA ORDEN (Cantidades)
+    if (row.estado_de_la_orden) {
+      const estado = row.estado_de_la_orden.toString().trim();
+      estadoMap[estado] = (estadoMap[estado] || 0) + 1; // Contamos cantidad de órdenes
     }
 
-    // Para el gráfico de comparativa a lo largo del tiempo
-    const fecha = row.fecha ? String(row.fecha).substring(0, 10) : 'Sin fecha';
-    if (!dataPorFechaMap[fecha]) {
-      dataPorFechaMap[fecha] = { name: fecha, Programados: 0, Abastecidos: 0, Devueltos: 0 };
+    // 2. MOTIVOS (Unidades No Abastecidas)
+    if (row.motivo) {
+      const motivo = row.motivo.toString().trim();
+      // Calculamos unidades no abastecidas si no viene explícito
+      const uItem = Number(row.unidades_item) || 0;
+      const uEntregadas = Number(row.unidades_entregadas_item) || 0;
+      let noAbastecidas = Number(row.unidades_no_abastecidas);
+      
+      if (isNaN(noAbastecidas)) {
+        noAbastecidas = Math.max(0, uItem - uEntregadas);
+      }
+      
+      // Ignorar "Aprobado" para el gráfico de rechazos
+      if (motivo.toLowerCase() !== 'aprobado' && motivo !== '') {
+        motivoMap[motivo] = (motivoMap[motivo] || 0) + noAbastecidas;
+      }
     }
-    dataPorFechaMap[fecha].Programados += litrosProg;
-    dataPorFechaMap[fecha].Abastecidos += litrosAbas;
-    dataPorFechaMap[fecha].Devueltos += litrosDev;
+
+    // 3. CAMIONES (Litros)
+    if (row.camion) {
+      const camion = row.camion.toString().trim();
+      const prog = Number(row.litros_programados) || 0;
+      const abas = Number(row.litros_abastecidos) || 0;
+      const dev = Number(row.litros_devueltos) || 0;
+
+      if (!camionMap[camion]) {
+        camionMap[camion] = { name: camion, Programados: 0, Abastecidos: 0, Devueltos: 0 };
+      }
+      
+      camionMap[camion].Programados += prog;
+      camionMap[camion].Abastecidos += abas;
+      camionMap[camion].Devueltos += dev;
+
+      totalLitrosProg += prog;
+      totalLitrosAbas += abas;
+      totalLitrosDev += dev;
+    }
   });
 
-  // Preparar datos para Recharts
-  const pieData = [
-    { name: 'Aprobadas', value: totalAprobadas },
-    { name: 'Rechazadas', value: totalRechazadas }
-  ].filter(d => d.value > 0);
-
-  const motivosData = Object.keys(motivosRechazoMap).map(key => ({
+  // --- PREPARAR DATOS PARA RECHARTS ---
+  
+  // Tabla Dinámica 2: Estados
+  const estadoData = Object.keys(estadoMap).map(key => ({
     name: key,
-    Cantidad: motivosRechazoMap[key]
+    Cantidad: estadoMap[key]
   })).sort((a, b) => b.Cantidad - a.Cantidad);
 
-  const barChartFechas = Object.values(dataPorFechaMap)
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .slice(-15); // Mostrar últimos 15 días
+  // Tabla Dinámica 1: Motivos
+  const motivosData = Object.keys(motivoMap).map(key => ({
+    name: key,
+    'Unidades No Abastecidas': motivoMap[key]
+  })).sort((a, b) => b['Unidades No Abastecidas'] - a['Unidades No Abastecidas']);
 
-  // Si no se detectaron estados claros, al menos mostrar los litros
-  const mostrarPie = pieData.length > 0;
+  // Tabla Dinámica 3: Camiones
+  const camionesData = Object.values(camionMap)
+    .sort((a, b) => b.Programados - a.Programados); // Ordenar por mayor programación
 
   return (
     <div>
-      {/* TARJETAS KPI */}
+      {/* TARJETAS KPI GLOBALES */}
       <div className="metrics-grid">
-        <div className="glass-card">
-          <div className="metric-icon" style={{ background: 'rgba(59, 130, 246, 0.2)', color: '#3b82f6' }}>
-            <Droplet size={24} />
-          </div>
-          <div className="metric-title">Litros Programados</div>
-          <div className="metric-value">{totalProgramados.toLocaleString('es-CL')} L</div>
+        <div className="glass-card" style={{ borderLeft: '4px solid #3b82f6' }}>
+          <div className="metric-title">Total Programado</div>
+          <div className="metric-value">{totalLitrosProg.toLocaleString('es-CL')} L</div>
         </div>
         
-        <div className="glass-card">
-          <div className="metric-icon" style={{ background: 'rgba(16, 185, 129, 0.2)', color: '#10b981' }}>
-            <CheckCircle size={24} />
-          </div>
-          <div className="metric-title">Litros Abastecidos</div>
-          <div className="metric-value">{totalAbastecidos.toLocaleString('es-CL')} L</div>
+        <div className="glass-card" style={{ borderLeft: '4px solid #10b981' }}>
+          <div className="metric-title">Total Abastecido</div>
+          <div className="metric-value">{totalLitrosAbas.toLocaleString('es-CL')} L</div>
         </div>
 
-        <div className="glass-card">
-          <div className="metric-icon" style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#ef4444' }}>
-            <AlertTriangle size={24} />
-          </div>
-          <div className="metric-title">Litros Devueltos</div>
-          <div className="metric-value">{totalDevueltos.toLocaleString('es-CL')} L</div>
-        </div>
-        
-        <div className="glass-card">
-          <div className="metric-icon" style={{ background: 'rgba(245, 158, 11, 0.2)', color: '#f59e0b' }}>
-            <XCircle size={24} />
-          </div>
-          <div className="metric-title">Tasa de Rechazo</div>
-          <div className="metric-value">
-            {totalAprobadas + totalRechazadas > 0 
-              ? Math.round((totalRechazadas / (totalAprobadas + totalRechazadas)) * 100) 
-              : 0}%
-          </div>
+        <div className="glass-card" style={{ borderLeft: '4px solid #ef4444' }}>
+          <div className="metric-title">Total Devuelto</div>
+          <div className="metric-value">{totalLitrosDev.toLocaleString('es-CL')} L</div>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))', gap: '24px', marginBottom: '32px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '24px', marginBottom: '32px' }}>
         
-        {/* GRÁFICO 1: Aprobadas vs Rechazadas */}
+        {/* GRÁFICO: ESTADO DE LA ORDEN */}
         <div className="glass-card">
-          <h3 style={{ marginBottom: '16px', color: 'var(--text-muted)', fontSize: '0.9rem', textTransform: 'uppercase', fontWeight: 600 }}>Estado de Órdenes</h3>
+          <h3 style={{ marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <FileText size={20} color="var(--brand-color)" /> Estado de la Orden
+          </h3>
           <div style={{ width: '100%', height: 300 }}>
-            {mostrarPie ? (
+            {estadoData.length > 0 ? (
               <ResponsiveContainer>
                 <PieChart>
-                  <Pie data={pieData} cx="50%" cy="50%" innerRadius={70} outerRadius={110} paddingAngle={5} dataKey="value" label>
-                    <Cell fill="#10b981" />
-                    <Cell fill="#ef4444" />
+                  <Pie data={estadoData} cx="50%" cy="50%" innerRadius={70} outerRadius={110} paddingAngle={5} dataKey="Cantidad" label={({name, percent}) => `${name} (${(percent * 100).toFixed(0)}%)`}>
+                    {estadoData.map((entry, index) => {
+                      // Colores semánticos
+                      let color = COLORS[index % COLORS.length];
+                      if (entry.name.toLowerCase().includes('aprob')) color = '#10b981';
+                      if (entry.name.toLowerCase().includes('rechaz')) color = '#ef4444';
+                      if (entry.name.toLowerCase().includes('pendi')) color = '#f59e0b';
+                      return <Cell key={`cell-${index}`} fill={color} />;
+                    })}
                   </Pie>
-                  <RechartsTooltip contentStyle={{ borderRadius: '8px', border: 'none', background: 'var(--bg-main)', color: 'var(--text-main)', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.5)' }} />
-                  <Legend verticalAlign="bottom" height={36} />
+                  <RechartsTooltip contentStyle={{ borderRadius: '8px', border: '1px solid var(--card-border)', background: 'var(--card-bg)' }} />
                 </PieChart>
               </ResponsiveContainer>
             ) : (
               <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                No se encontraron columnas de "Estado" claras
+                No hay datos de estados
               </div>
             )}
           </div>
+          {/* Pequeña tabla resumen como en el Excel */}
+          <table style={{ marginTop: '16px', fontSize: '0.9rem' }}>
+            <tbody>
+              {estadoData.map(e => (
+                <tr key={e.name}>
+                  <td style={{ padding: '4px 0' }}>{e.name}</td>
+                  <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{e.Cantidad.toLocaleString('es-CL')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
 
-        {/* GRÁFICO 2: Motivos de Rechazo */}
+        {/* GRÁFICO: MOTIVOS DE RECHAZO */}
         <div className="glass-card">
-          <h3 style={{ marginBottom: '16px', color: 'var(--text-muted)', fontSize: '0.9rem', textTransform: 'uppercase', fontWeight: 600 }}>Motivos de Devolución/Rechazo</h3>
-          <div style={{ width: '100%', height: 300 }}>
+          <h3 style={{ marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertTriangle size={20} color="#f59e0b" /> Unidades No Abastecidas por Motivo
+          </h3>
+          <div style={{ width: '100%', height: 350 }}>
             {motivosData.length > 0 ? (
               <ResponsiveContainer>
                 <BarChart data={motivosData} layout="vertical" margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="rgba(255,255,255,0.1)" />
+                  <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="rgba(0,0,0,0.05)" />
                   <XAxis type="number" tick={{ fill: 'var(--text-muted)' }} />
-                  <YAxis dataKey="name" type="category" width={150} tick={{ fill: 'var(--text-muted)', fontSize: 12 }} />
-                  <RechartsTooltip cursor={{fill: 'rgba(255,255,255,0.05)'}} contentStyle={{ borderRadius: '8px', border: 'none', background: 'var(--bg-main)', color: 'var(--text-main)' }} />
-                  <Bar dataKey="Cantidad" fill="#f59e0b" radius={[0, 4, 4, 0]} />
+                  <YAxis dataKey="name" type="category" width={180} tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
+                  <RechartsTooltip cursor={{fill: 'rgba(0,0,0,0.02)'}} contentStyle={{ borderRadius: '8px', border: '1px solid var(--card-border)', background: 'var(--card-bg)' }} />
+                  <Bar dataKey="Unidades No Abastecidas" fill="#f59e0b" radius={[0, 4, 4, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             ) : (
               <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                No hay rechazos registrados
+                No hay motivos registrados
               </div>
             )}
           </div>
         </div>
 
-        {/* GRÁFICO 3: Comparativa de Litros a lo largo del tiempo */}
+        {/* GRÁFICO: RENDIMIENTO POR CAMIÓN */}
         <div className="glass-card" style={{ gridColumn: '1 / -1' }}>
-          <h3 style={{ marginBottom: '16px', color: 'var(--text-muted)', fontSize: '0.9rem', textTransform: 'uppercase', fontWeight: 600 }}>Historial de Litros (Programados vs Abastecidos)</h3>
-          <div style={{ width: '100%', height: 350 }}>
-            <ResponsiveContainer>
-              <BarChart data={barChartFechas} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" vertical={false} />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: 'var(--text-muted)' }} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: 'var(--text-muted)' }} />
-                <RechartsTooltip cursor={{fill: 'rgba(255,255,255,0.05)'}} contentStyle={{ borderRadius: '8px', border: 'none', background: 'var(--bg-main)', color: 'var(--text-main)' }} />
-                <Legend />
-                <Bar dataKey="Programados" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Abastecidos" fill="#10b981" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Devueltos" fill="#ef4444" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <h3 style={{ marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Truck size={20} color="#3b82f6" /> Control de Litros por Camión
+          </h3>
+          <div style={{ width: '100%', height: 400 }}>
+            {camionesData.length > 0 ? (
+              <ResponsiveContainer>
+                <BarChart data={camionesData} margin={{ top: 20, right: 30, left: 20, bottom: 60 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(0,0,0,0.05)" vertical={false} />
+                  <XAxis dataKey="name" angle={-45} textAnchor="end" tick={{ fontSize: 11, fill: 'var(--text-muted)' }} interval={0} />
+                  <YAxis tick={{ fill: 'var(--text-muted)' }} />
+                  <RechartsTooltip cursor={{fill: 'rgba(0,0,0,0.02)'}} contentStyle={{ borderRadius: '8px', border: '1px solid var(--card-border)', background: 'var(--card-bg)' }} />
+                  <Legend verticalAlign="top" wrapperStyle={{ paddingBottom: '20px' }} />
+                  <Bar dataKey="Programados" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Abastecidos" fill="#10b981" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Devueltos" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+                No hay datos de camiones
+              </div>
+            )}
           </div>
         </div>
 
-      </div>
-
-      {/* TABLA DE REGISTROS RECIENTES */}
-      <div className="table-container">
-        <div className="table-header">Detalle de Registros (Vista Previa)</div>
-        <div style={{ overflowX: 'auto' }}>
-          <table>
-            <thead>
-              <tr>
-                <th>Fecha</th>
-                <th>Cliente / Comuna</th>
-                <th>Camión</th>
-                <th>Estado</th>
-                <th>Motivo</th>
-                <th>Litros (Abas. / Prog.)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.slice(0, 15).map((row, index) => {
-                const estado = (row.estado_de_orden || row.estado || 'Desconocido').toString();
-                const esAprob = estado.toLowerCase().includes('aprob') || estado.toLowerCase().includes('si');
-                const statusClass = esAprob ? 'status-pagado' : 'status-pendiente'; // Reutilizamos clases CSS existentes o creamos nuevas
-                
-                return (
-                  <tr key={index}>
-                    <td>{row.fecha || '-'}</td>
-                    <td>
-                      <div>{row.clientes || row.cliente || '-'}</div>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{row.comuna || row.direccion || ''}</div>
-                    </td>
-                    <td>{row.camiones || row.camion || '-'}</td>
-                    <td>
-                      <span className={`status-badge ${esAprob ? 'status-pagado' : 'status-pendiente'}`} style={{ backgroundColor: esAprob ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)', color: esAprob ? '#10b981' : '#ef4444' }}>
-                        {estado}
-                      </span>
-                    </td>
-                    <td>{row.motivo || row.motivo_rechazo || '-'}</td>
-                    <td>
-                      <strong>{row.litros_abastecidos || 0} L</strong> / {row.litros_programados || 0} L
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
       </div>
     </div>
   );
