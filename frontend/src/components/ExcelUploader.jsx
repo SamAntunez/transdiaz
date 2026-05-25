@@ -27,16 +27,16 @@ export default function ExcelUploader({ onDataLoaded }) {
           const sheetData = XLSX.utils.sheet_to_json(ws, { defval: '' });
           data = data.concat(sheetData);
         });
-        
+
         // Limpiar/Normalizar los datos leídos
         const normalizedData = data.map(row => {
           // Normalizar llaves para hacer más fácil su uso (quitar acentos, minusculas, espacios por guiones bajos)
           const newRow = {};
           for (let key in row) {
             const normalizedKey = key.toLowerCase()
-                                      .normalize("NFD").replace(/[\u0300-\u036f]/g, "") // quita acentos
-                                      .trim()
-                                      .replace(/\s+/g, '_');
+              .normalize("NFD").replace(/[\u0300-\u036f]/g, "") // quita acentos
+              .trim()
+              .replace(/\s+/g, '_');
             newRow[normalizedKey] = row[key];
           }
           return newRow;
@@ -66,7 +66,7 @@ export default function ExcelUploader({ onDataLoaded }) {
           <CheckCircle size={48} color="#10b981" />
           <h3 style={{ margin: 0 }}>Archivo Cargado</h3>
           <p style={{ color: 'var(--text-muted)', margin: 0 }}>{fileName}</p>
-          <button 
+          <button
             onClick={() => { setFileName(null); onDataLoaded([]); }}
             style={{ marginTop: '12px', padding: '8px 16px', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-main)', borderRadius: '6px', cursor: 'pointer' }}
           >
@@ -85,18 +85,18 @@ export default function ExcelUploader({ onDataLoaded }) {
             </p>
           </div>
           <div style={{ position: 'relative', marginTop: '8px' }}>
-            <input 
-              type="file" 
-              accept=".xlsx, .xls, .csv" 
+            <input
+              type="file"
+              accept=".xlsx, .xls, .csv"
               onChange={handleFileUpload}
               style={{ opacity: 0, position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', cursor: 'pointer' }}
             />
-            <button style={{ 
-              background: 'var(--brand-color)', 
-              color: '#ffffff', 
-              border: 'none', 
-              padding: '12px 24px', 
-              borderRadius: '8px', 
+            <button style={{
+              background: 'var(--brand-color)',
+              color: '#ffffff',
+              border: 'none',
+              padding: '12px 24px',
+              borderRadius: '8px',
               fontWeight: 600,
               display: 'flex',
               alignItems: 'center',
@@ -114,3 +114,6 @@ export default function ExcelUploader({ onDataLoaded }) {
     </div>
   );
 }
+// motivo de rechazo (descripcion)
+// cantidad de rechazadas
+// 

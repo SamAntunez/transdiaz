@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
-import { FileText, AlertTriangle, Truck, CheckCircle } from 'lucide-react';
+import { FileText, AlertTriangle, Truck, Calendar } from 'lucide-react';
 
 const COLORS = ['#10b981', '#f59e0b', '#3b82f6', '#ef4444', '#8b5cf6', '#6b7280'];
 
 export default function DashboardCharts({ data }) {
+  const [selectedDate, setSelectedDate] = useState('Todas');
+
   if (!data || data.length === 0) {
     return (
       <div style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
@@ -13,9 +15,56 @@ export default function DashboardCharts({ data }) {
     );
   }
 
-  // --- PROCESAMIENTO DE DATOS ---
-  // Basado en la estructura real del Excel (Hojas: PdE y Litros devueltos)
+  // --- NORMALIZADOR DE FECHAS ---
+  // Unifica "2026-05-02" (texto), "02-05-2026" (texto) y 46144 (Número de serie Excel)
+  const normalizeDate = (raw) => {
+    if (!raw) return null;
 
+    // 1. Si es un número de serie de Excel (ej. 46144 para 02-05-2026)
+    if (!isNaN(raw) && Number(raw) > 30000 && Number(raw) < 60000) {
+      // 25569 es la diferencia de días entre 1900-01-01 (Excel) y 1970-01-01 (JS)
+      const jsDate = new Date((Number(raw) - 25569) * 86400 * 1000);
+      const d = String(jsDate.getUTCDate()).padStart(2, '0');
+      const m = String(jsDate.getUTCMonth() + 1).padStart(2, '0');
+      const y = jsDate.getUTCFullYear();
+      return `${d}-${m}-${y}`;
+    }
+
+    // 2. Si es texto
+    const str = String(raw).split(' ')[0].trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+      const [y, m, d] = str.split('-');
+      return `${d}-${m}-${y}`;
+    }
+    return str;
+  };
+
+  // --- OBTENER TODAS LAS FECHAS ÚNICAS ---
+  const fechasSet = new Set();
+  data.forEach(row => {
+    const d1 = normalizeDate(row.dia);
+    const d2 = normalizeDate(row.hora_de_entrega);
+    if (d1) fechasSet.add(d1);
+    if (d2) fechasSet.add(d2);
+  });
+  
+  // Ordenar fechas
+  const fechasUnicas = Array.from(fechasSet).sort((a, b) => {
+    // Para que se ordenen bien, las transformamos a YYYY-MM-DD temporalmente si son DD-MM-YYYY
+    const toIso = (str) => str.split('-').reverse().join('-');
+    return toIso(a).localeCompare(toIso(b));
+  });
+
+  // --- FILTRAR DATOS POR FECHA ---
+  const dataFiltrada = selectedDate === 'Todas' 
+    ? data 
+    : data.filter(row => {
+        const d1 = normalizeDate(row.dia);
+        const d2 = normalizeDate(row.hora_de_entrega);
+        return d1 === selectedDate || d2 === selectedDate;
+      });
+
+  // --- PROCESAMIENTO DE DATOS ---
   const estadoMap = {};
   const motivoMap = {};
   const camionMap = {};
@@ -24,17 +73,16 @@ export default function DashboardCharts({ data }) {
   let totalLitrosAbas = 0;
   let totalLitrosDev = 0;
 
-  data.forEach(row => {
-    // 1. ESTADO DE LA ORDEN (Cantidades)
+  dataFiltrada.forEach(row => {
+    // 1. ESTADO DE LA ORDEN
     if (row.estado_de_la_orden) {
       const estado = row.estado_de_la_orden.toString().trim();
-      estadoMap[estado] = (estadoMap[estado] || 0) + 1; // Contamos cantidad de órdenes
+      estadoMap[estado] = (estadoMap[estado] || 0) + 1; 
     }
 
-    // 2. MOTIVOS (Unidades No Abastecidas)
+    // 2. MOTIVOS
     if (row.motivo) {
       const motivo = row.motivo.toString().trim();
-      // Calculamos unidades no abastecidas si no viene explícito
       const uItem = Number(row.unidades_item) || 0;
       const uEntregadas = Number(row.unidades_entregadas_item) || 0;
       let noAbastecidas = Number(row.unidades_no_abastecidas);
@@ -43,13 +91,12 @@ export default function DashboardCharts({ data }) {
         noAbastecidas = Math.max(0, uItem - uEntregadas);
       }
       
-      // Ignorar "Aprobado" para el gráfico de rechazos
       if (motivo.toLowerCase() !== 'aprobado' && motivo !== '') {
         motivoMap[motivo] = (motivoMap[motivo] || 0) + noAbastecidas;
       }
     }
 
-    // 3. CAMIONES (Litros)
+    // 3. CAMIONES
     if (row.camion) {
       const camion = row.camion.toString().trim();
       const prog = Number(row.litros_programados) || 0;
@@ -71,25 +118,39 @@ export default function DashboardCharts({ data }) {
   });
 
   // --- PREPARAR DATOS PARA RECHARTS ---
-  
-  // Tabla Dinámica 2: Estados
   const estadoData = Object.keys(estadoMap).map(key => ({
     name: key,
     Cantidad: estadoMap[key]
   })).sort((a, b) => b.Cantidad - a.Cantidad);
 
-  // Tabla Dinámica 1: Motivos
   const motivosData = Object.keys(motivoMap).map(key => ({
     name: key,
     'Unidades No Abastecidas': motivoMap[key]
   })).sort((a, b) => b['Unidades No Abastecidas'] - a['Unidades No Abastecidas']);
 
-  // Tabla Dinámica 3: Camiones
   const camionesData = Object.values(camionMap)
-    .sort((a, b) => b.Programados - a.Programados); // Ordenar por mayor programación
+    .sort((a, b) => b.Programados - a.Programados);
 
   return (
     <div>
+      {/* FILTRO DE FECHA */}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '24px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', background: 'var(--card-bg)', padding: '12px 24px', borderRadius: '12px', border: '1px solid var(--card-border)', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
+          <Calendar size={20} color="var(--brand-color)" />
+          <span style={{ fontWeight: 600 }}>Filtrar por Fecha:</span>
+          <select 
+            value={selectedDate} 
+            onChange={(e) => setSelectedDate(e.target.value)}
+            style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--card-border)', background: 'var(--bg-color)', color: 'var(--text-main)', cursor: 'pointer', outline: 'none' }}
+          >
+            <option value="Todas">Todas las fechas (Historico Total)</option>
+            {fechasUnicas.map(f => (
+              <option key={f} value={f}>{f}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
       {/* TARJETAS KPI GLOBALES */}
       <div className="metrics-grid">
         <div className="glass-card" style={{ borderLeft: '4px solid #3b82f6' }}>
@@ -121,7 +182,6 @@ export default function DashboardCharts({ data }) {
                 <PieChart>
                   <Pie data={estadoData} cx="50%" cy="50%" innerRadius={70} outerRadius={110} paddingAngle={5} dataKey="Cantidad" label={({name, percent}) => `${name} (${(percent * 100).toFixed(0)}%)`}>
                     {estadoData.map((entry, index) => {
-                      // Colores semánticos
                       let color = COLORS[index % COLORS.length];
                       if (entry.name.toLowerCase().includes('aprob')) color = '#10b981';
                       if (entry.name.toLowerCase().includes('rechaz')) color = '#ef4444';
@@ -134,12 +194,11 @@ export default function DashboardCharts({ data }) {
               </ResponsiveContainer>
             ) : (
               <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                No hay datos de estados
+                No hay datos de estados para esta fecha
               </div>
             )}
           </div>
-          {/* Pequeña tabla resumen como en el Excel */}
-          <table style={{ marginTop: '16px', fontSize: '0.9rem' }}>
+          <table style={{ marginTop: '16px', fontSize: '0.9rem', width: '100%' }}>
             <tbody>
               {estadoData.map(e => (
                 <tr key={e.name}>
@@ -169,7 +228,7 @@ export default function DashboardCharts({ data }) {
               </ResponsiveContainer>
             ) : (
               <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                No hay motivos registrados
+                No hay motivos registrados en esta fecha
               </div>
             )}
           </div>
@@ -196,7 +255,7 @@ export default function DashboardCharts({ data }) {
               </ResponsiveContainer>
             ) : (
               <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-                No hay datos de camiones
+                No hay datos de camiones en esta fecha
               </div>
             )}
           </div>
