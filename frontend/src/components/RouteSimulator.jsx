@@ -1,8 +1,18 @@
 import React, { useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
-import { MapPin, Navigation, Clock, Truck, Plus, Trash2 } from 'lucide-react';
+import { MapPin, Navigation, Clock, Truck, Plus, Trash2, AlertTriangle } from 'lucide-react';
 import L from 'leaflet';
+
+const SEGMENT_COLORS = [
+  '#3b82f6', // Azul (Tramo 1)
+  '#8b5cf6', // Morado (Tramo 2)
+  '#f59e0b', // Naranja/Amarillo (Tramo 3)
+  '#ef4444', // Rojo (Tramo 4)
+  '#10b981', // Verde (Tramo 5)
+  '#ec4899', // Rosado (Tramo 6)
+  '#14b8a6', // Turquesa (Tramo 7)
+];
 
 // Fix para los iconos de leaflet en react
 delete L.Icon.Default.prototype._getIconUrl;
@@ -13,10 +23,13 @@ L.Icon.Default.mergeOptions({
 });
 
 export default function RouteSimulator() {
-  const [addresses, setAddresses] = useState([{ id: 1, text: '', coords: null }, { id: 2, text: '', coords: null }]);
+  const [addresses, setAddresses] = useState([
+    { id: 1, text: 'Cerro Sombrero 802-800, Maipú', coords: [-33.5328587, -70.7429661] },
+    { id: 2, text: '', coords: null }
+  ]);
   const [loading, setLoading] = useState(false);
   const [routeData, setRouteData] = useState(null);
-  const [routeLine, setRouteLine] = useState([]);
+  const [routeLineSegments, setRouteLineSegments] = useState([]);
   const [error, setError] = useState(null);
 
   const addStop = () => {
@@ -51,19 +64,48 @@ export default function RouteSimulator() {
     setLoading(true);
     setError(null);
     setRouteData(null);
-    setRouteLine([]);
+    setRouteLineSegments([]);
 
     try {
       // 1. Geocodificar todas las direcciones
-      const coordsPromises = addresses.map(async (addr) => {
-        if (!addr.text.trim()) return null;
-        const coords = await geocodeAddress(addr.text);
-        return { ...addr, coords };
-      });
-
-      let geocoded = await Promise.all(coordsPromises);
+      // IMPORTANTE: OpenStreetMap (Nominatim) bloquea si hacemos muchas peticiones al mismo tiempo.
+      // Se evitan consultas innecesarias a la API si los puntos ya tienen coordenadas calculadas.
+      let geocoded = [];
+      for (let i = 0; i < addresses.length; i++) {
+        const addr = addresses[i];
+        if (!addr.text.trim()) {
+          geocoded.push(addr);
+          continue;
+        }
+        
+        let coords = addr.coords;
+        
+        // Si el texto coincide con la central, usar coordenadas predeterminadas sin consultar la API
+        if (addr.text.trim().toLowerCase().startsWith('cerro sombrero 802-800') ||
+            addr.text.trim().toLowerCase() === 'cerro sombrero 802-800, maipú') {
+          coords = [-33.5328587, -70.7429661];
+        }
+        
+        if (!coords) {
+          coords = await geocodeAddress(addr.text);
+          // Esperar 1 segundo para no saturar la API gratuita de mapas
+          if (i < addresses.length - 1) {
+            await new Promise(resolve => setTimeout(resolve, 1000));
+          }
+        }
+        
+        geocoded.push({ ...addr, coords });
+      }
       
-      // Filtrar las que no se encontraron
+      // Validar si alguna dirección no se pudo geolocalizar
+      const invalidPoints = geocoded.filter(g => g.text.trim() && !g.coords);
+      if (invalidPoints.length > 0) {
+        const names = invalidPoints.map(p => `"${p.text}"`).join(', ');
+        setError(`No se pudo encontrar la ubicación de: ${names}. Por favor, verifica la dirección o sé más específico (ej. agrega la comuna).`);
+        setLoading(false);
+        return;
+      }
+      
       const validPoints = geocoded.filter(g => g && g.coords);
       
       if (validPoints.length < 2) {
@@ -73,42 +115,60 @@ export default function RouteSimulator() {
       }
 
       // Actualizamos estado con coordenadas
-      setAddresses(addresses.map(a => {
-        const found = validPoints.find(v => v.id === a.id);
-        return found ? found : a;
-      }));
+      setAddresses(geocoded);
 
       // 2. Calcular ruta con OSRM (Open Source Routing Machine) - Gratis
-      // Formato: lon,lat;lon,lat...
+      // Usamos el servicio "TRIP" en lugar de "ROUTE" para que OSRM reordene y optimice 
+      // los clientes automáticamente buscando la ruta más corta, manteniendo fijo el inicio y fin.
+      // Añadimos steps=true para poder graficar los segmentos individuales con diferentes colores.
       const coordinatesString = validPoints.map(p => `${p.coords[1]},${p.coords[0]}`).join(';');
       
-      const osrmRes = await fetch(`https://router.project-osrm.org/route/v1/driving/${coordinatesString}?overview=full&geometries=geojson`);
+      const osrmRes = await fetch(`https://router.project-osrm.org/trip/v1/driving/${coordinatesString}?overview=full&geometries=geojson&source=first&destination=last&steps=true`);
       const osrmData = await osrmRes.json();
 
-      if (osrmData.code !== 'Ok') {
-        throw new Error('Error al calcular ruta con OSRM');
+      if (osrmData.code !== 'Ok' || !osrmData.trips || osrmData.trips.length === 0) {
+        throw new Error('Error al optimizar la ruta con OSRM');
       }
 
-      const route = osrmData.routes[0];
+      // El servicio Trip devuelve 'trips' en lugar de 'routes'
+      const route = osrmData.trips[0];
       const distanceKm = route.distance / 1000;
       
-      // Dibujar linea
-      const lineCoords = route.geometry.coordinates.map(coord => [coord[1], coord[0]]); // Leaflet usa [lat, lon]
-      setRouteLine(lineCoords);
+      // OSRM Trip devuelve waypoints en orden arbitrario. Ordenamos por trips_index para obtener la secuencia óptima.
+      const optimizedWps = [...osrmData.waypoints].sort((a, b) => a.trips_index - b.trips_index);
+      const optimizedPoints = optimizedWps.map(wp => validPoints[wp.waypoint_index]);
+
+      // Extraer las coordenadas por cada tramo (leg) para pintarlas de diferente color
+      const segments = route.legs.map((leg, index) => {
+        let coords = [];
+        if (leg.steps && leg.steps.length > 0) {
+          coords = leg.steps.flatMap(step => 
+            step.geometry.coordinates.map(coord => [coord[1], coord[0]])
+          );
+        } else {
+          // Fallback a línea recta entre los dos puntos optimizados
+          const startPt = optimizedPoints[index].coords;
+          const endPt = optimizedPoints[index + 1].coords;
+          coords = [startPt, endPt];
+        }
+        return coords;
+      });
+
+      setRouteLineSegments(segments);
 
       // 3. Cálculos requeridos por Carito
       // Límite de velocidad camión: 80 km/h máximo, pero en ciudad es menor. 
       // OSRM ya da una estimación, pero aplicaremos la regla del cliente:
-      // Tiempo Conducción = (Distancia / 80) horas, convertido a minutos. Pero para ser realistas en ciudad, dejaremos un promedio o usaremos el de OSRM limitando.
-      // Usemos la fórmula de Carito: (Distancia / 80kmh) + (Clientes * 30 min)
+      // Tiempo Conducción = (Distancia / 80) horas, convertido a minutos. 
+      // Tiempo de Servicio = 30 minutos por cada destino/parada de entrega (se descuenta solo el origen).
       
-      const numClientes = validPoints.length - 2; // Descontamos origen y destino final
-      const stopsToCount = Math.max(0, numClientes); // Solo clientes intermedios
+      const numDestinos = validPoints.length - 1; // Cada parada menos el origen (planta) cuenta como entrega
+      const stopsToCount = Math.max(0, numDestinos);
       
       const tiempoConduccionHoras = distanceKm / 80;
       const tiempoConduccionMinutos = tiempoConduccionHoras * 60;
       
-      const tiempoServicioMinutos = stopsToCount * 30; // 30 min echando gas por cliente
+      const tiempoServicioMinutos = stopsToCount * 30; // 30 min de servicio por cada parada de entrega (incluyendo destino)
       
       const tiempoTotalMinutos = tiempoConduccionMinutos + tiempoServicioMinutos;
 
@@ -117,7 +177,8 @@ export default function RouteSimulator() {
         tiempoConduccion: Math.round(tiempoConduccionMinutos),
         tiempoServicio: tiempoServicioMinutos,
         tiempoTotal: Math.round(tiempoTotalMinutos),
-        puntosValidos: validPoints
+        puntosValidos: validPoints,
+        puntosOptimizados: optimizedPoints
       });
 
     } catch (err) {
@@ -212,12 +273,52 @@ export default function RouteSimulator() {
             </div>
 
             <div style={{ marginTop: '16px', fontSize: '0.9rem', color: 'var(--text-muted)' }}>
-              <p><strong>Desglose:</strong></p>
+              <p><strong>Desglose del Tiempo Estimado:</strong></p>
               <ul style={{ paddingLeft: '20px', margin: '8px 0' }}>
-                <li>Tiempo en conducción (estimado a 80km/h): {Math.floor(routeData.tiempoConduccion / 60)}h {routeData.tiempoConduccion % 60}m</li>
-                <li>Tiempo de servicio ({routeData.puntosValidos.length - 2} clientes x 30m): {Math.floor(routeData.tiempoServicio / 60)}h {routeData.tiempoServicio % 60}m</li>
+                <li>Tiempo de conducción (estimado a 80 km/h): {Math.floor(routeData.tiempoConduccion / 60)}h {routeData.tiempoConduccion % 60}m</li>
+                <li>Tiempo de servicio ({routeData.puntosValidos.length - 1} destinos x 30 min): {Math.floor(routeData.tiempoServicio / 60)}h {routeData.tiempoServicio % 60}m</li>
               </ul>
             </div>
+
+            {routeData.puntosOptimizados && (
+              <div style={{ marginTop: '20px', borderTop: '1px solid var(--border-color)', paddingTop: '16px' }}>
+                <p><strong>Secuencia Optimizada de Paradas:</strong></p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' }}>
+                  {routeData.puntosOptimizados.map((point, idx) => (
+                    <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.9rem' }}>
+                      <div style={{ 
+                        background: idx === 0 ? '#10b981' : idx === routeData.puntosOptimizados.length - 1 ? '#ef4444' : '#3b82f6', 
+                        width: '20px', 
+                        height: '20px', 
+                        borderRadius: '50%', 
+                        display: 'flex', 
+                        justifyContent: 'center', 
+                        alignItems: 'center', 
+                        color: 'white', 
+                        fontWeight: 'bold', 
+                        fontSize: '10px' 
+                      }}>
+                        {idx === 0 ? 'P' : idx === routeData.puntosOptimizados.length - 1 ? 'D' : idx}
+                      </div>
+                      <span style={{ fontWeight: 500, color: 'var(--text-main)' }}>{point.text}</span>
+                      {idx < routeData.puntosOptimizados.length - 1 && (
+                        <span style={{ 
+                          fontSize: '0.75rem', 
+                          padding: '2px 8px', 
+                          borderRadius: '4px', 
+                          background: `${SEGMENT_COLORS[idx % SEGMENT_COLORS.length]}15`, 
+                          color: SEGMENT_COLORS[idx % SEGMENT_COLORS.length],
+                          border: `1px solid ${SEGMENT_COLORS[idx % SEGMENT_COLORS.length]}30`,
+                          marginLeft: 'auto'
+                        }}>
+                          Tramo {idx + 1}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             
             <div style={{ marginTop: '24px', padding: '16px', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.2)', borderRadius: '8px' }}>
               <h4 style={{ color: '#10b981', margin: '0 0 8px 0' }}>Para la reunión:</h4>
@@ -238,8 +339,8 @@ export default function RouteSimulator() {
         </div>
         <div style={{ flex: 1, position: 'relative' }}>
           <MapContainer 
-            center={routeData && routeData.puntosValidos[0] ? routeData.puntosValidos[0].coords : [-33.4489, -70.6693]} 
-            zoom={11} 
+            center={routeData && routeData.puntosValidos[0] ? routeData.puntosValidos[0].coords : [-33.5328587, -70.7429661]} 
+            zoom={routeData ? 11 : 13} 
             style={{ width: '100%', height: '100%' }}
           >
             <TileLayer
@@ -259,9 +360,22 @@ export default function RouteSimulator() {
               );
             })}
 
-            {routeLine.length > 0 && (
-              <Polyline positions={routeLine} color="#3b82f6" weight={4} opacity={0.7} />
-            )}
+            {routeLineSegments.map((segmentCoords, index) => {
+              // Aplicar un pequeño offset incremental para que no se superpongan exactamente en la misma calle
+              const offset = index * 0.00004;
+              const offsetCoords = segmentCoords.map(([lat, lon]) => [lat + offset, lon + offset]);
+              const color = SEGMENT_COLORS[index % SEGMENT_COLORS.length];
+              
+              return (
+                <Polyline 
+                  key={index} 
+                  positions={offsetCoords} 
+                  color={color} 
+                  weight={5} 
+                  opacity={0.8} 
+                />
+              );
+            })}
           </MapContainer>
         </div>
       </div>
